@@ -8,13 +8,14 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
 export const PROJECT_REF = 'copmkalfkkrkzheohwuc';
-export const TABLES = Object.freeze([
+export const V2_TABLES = Object.freeze([
   'audit_events','brackets','consolation_reviews','deleted_events','doubles_finale',
   'event_staff','events','game_progress_decisions','match_game_progress','matches',
   'platform_organizers','players','registration_links','registration_sources',
   'result_submissions','score_decisions_v2','showcase_progress_watermarks',
   'showcase_reset_baseline','showcase_reset_decisions','auth_users'
 ]);
+export const TABLES = Object.freeze([...V2_TABLES.filter(t => t !== 'auth_users'), 'departure_guard_restore_v1', 'player_departures_v1', 'auth_users']);
 const KINDS = ['column','constraint','function','rls','trigger','view'];
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const MD5 = /^[a-f0-9]{32}$/i;
@@ -26,7 +27,7 @@ const check = (ok,message) => { if (!ok) throw new Error(message); };
 export function normalizeExport(rows, project=PROJECT_REF, now=new Date()) {
   check(project === PROJECT_REF,'Refusing backup from an unknown project');
   check(Array.isArray(rows) && rows.length === TABLES.length,
-    'Incomplete export: all 20 current table groups are required, even if empty');
+    'Incomplete export: all 22 current table groups are required, even if empty');
   const seen = new Map();
   for (const row of rows) {
     check(row && TABLES.includes(row.tbl) && !seen.has(row.tbl),'Unexpected or duplicate table');
@@ -44,7 +45,7 @@ export function normalizeExport(rows, project=PROJECT_REF, now=new Date()) {
     {count:0,fingerprint:EMPTY_FP,rows:[]}]));
   check(tables.events.count > 0 && tables.platform_organizers.count > 0,
     'No events or organizer: refusing possibly wrong project');
-  return {format:'fftt-hosted-export-v2',project,taken_at:now.toISOString(),read_only:true,tables};
+  return {format:'fftt-hosted-export-v3',project,taken_at:now.toISOString(),read_only:true,tables};
 }
 export function normalizeSchema(rows) {
   check(Array.isArray(rows),'Invalid schema fingerprint response');

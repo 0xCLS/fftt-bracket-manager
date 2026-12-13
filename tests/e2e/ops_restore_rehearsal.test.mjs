@@ -15,16 +15,16 @@ import {setupEvent, buildChampionship, playAllPlayable, buildConsolation, roster
 import {createLocalDb, SQL_FILES} from './localdb.mjs';
 import {APPLIED_PRE_V6_LAYERS, hostedIcuFingerprint} from '../../tools/ops/restore_verify_helpers.mjs';
 import {createHostedEquivalentDb, INSTALLED_AFTER_NOV8_LAYERS} from './hosted_equivalent.mjs';
-import {PROJECT_REF, TABLES as CURRENT_TABLES} from '../../tools/ops/fftt_backup.mjs';
+import {PROJECT_REF, V2_TABLES as CURRENT_TABLES, TABLES as V3_TABLES} from '../../tools/ops/fftt_backup.mjs';
 import {seedSlots, enginePlayers} from '../../contracts/gameday_engine.mjs';
 
 const TABLES = ['audit_events', 'brackets', 'consolation_reviews', 'deleted_events', 'doubles_finale', 'event_staff', 'events', 'matches',
   'platform_organizers', 'players', 'registration_links', 'registration_sources', 'result_submissions', 'score_decisions_v2'];
 const TOOL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../tools/ops/restore_verify.mjs');
 
-async function exportDoc(db, current = false) {
+async function exportDoc(db, current = false, v3 = false) {
   const tables = {};
-  for (const t of current ? CURRENT_TABLES.filter(t=>t!=='auth_users') : TABLES) {
+  for (const t of current ? (v3 ? V3_TABLES : CURRENT_TABLES).filter(t=>t!=='auth_users') : TABLES) {
     const [r] = await db.admin(`select count(*)::int n, md5(coalesce(jsonb_agg(j order by j::text)::text,'')) fp, coalesce(jsonb_agg(j order by j::text), '[]'::jsonb) data
       from (select to_jsonb(x) j from fftt_private.${t} x) t`);
     tables[t] = {count: r.n, fingerprint: r.fp, rows: r.data};
@@ -32,7 +32,7 @@ async function exportDoc(db, current = false) {
   const [u] = await db.admin(`select count(*)::int n, md5(coalesce(jsonb_agg(j order by j::text)::text,'')) fp, coalesce(jsonb_agg(j order by j::text), '[]'::jsonb) data
     from (select jsonb_build_object('id',u.id,'email',u.email,'created_at',u.created_at,'is_anonymous',u.is_anonymous) j from auth.users u) t`);
   tables.auth_users = {count: u.n, fingerprint: u.fp, rows: u.data};
-  const doc = {format: current ? 'fftt-hosted-export-v2' : 'fftt-hosted-export-v1',
+  const doc = {format: current ? (v3 ? 'fftt-hosted-export-v3' : 'fftt-hosted-export-v2') : 'fftt-hosted-export-v1',
     project: current ? PROJECT_REF : 'fictional',
     taken_at: new Date().toISOString(), read_only: true, tables};
   if (current) {
@@ -340,4 +340,44 @@ test('current-preflight: a backup taken from the pre-install (stale) schema, or 
     assert.notEqual(tamperedRun.status,0);
     assert.match(tamperedRun.stdout,/FAIL  events: fingerprint equal/);
   } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+});
+
+
+test('post-FFTT3 v3 restores departure data and seeded guard values; rejects tampering and incomplete groups', {timeout:240000}, async () => {
+  const db = await createHostedEquivalentDb({corrections:true,installed:true,postFftt3:true});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fftt-v3-restore-'));
+  try {
+    const org = await db.addUser('v3-organizer@fftt-staging.invalid', {platformOrganizer:true});
+    const actor = await db.addUser('v3-former@fftt-staging.invalid');
+    const ev = await db.rpc(org, 'fftt_create_event_v3', {p_name:'Fictional',p_date:'2026-11-22',p_table_count:2});
+    await db.rpc(org, 'fftt_upsert_players_v3', {p_event_id:ev.event_id,p_players:roster(2)});
+    await db.admin(`insert into fftt_private.player_departures_v1(event_id,player_id,departure_reason,recorded_by) select event_id,id,'fictional', $1 from fftt_private.players where event_id=$2 limit 1`,[actor,ev.event_id]);
+    const exported = await db.admin(fs.readFileSync(path.resolve(path.dirname(TOOL),'hosted_export.sql'),'utf8'));
+    const identityGroup = exported.find(r => r.tbl === 'auth_users');
+    const identities = JSON.parse(identityGroup.data);
+    assert.ok(identities.some(u => u.id === actor), 'departure-only actor is exported');
+    const doc = await exportDoc(db,true,true);
+    assert.equal(doc.tables.player_departures_v1.count,1);
+    assert.equal(doc.tables.departure_guard_restore_v1.count,5);
+    const verify = d => { const file=path.join(dir,crypto.randomUUID()+'.json'); fs.writeFileSync(file,JSON.stringify(d)); return spawnSync(process.execPath,[TOOL,file,'--current-preflight'],{encoding:'utf8',timeout:240000}); };
+    const ok=verify(doc); assert.equal(ok.status,0,ok.stdout+ok.stderr);
+    const tampered=structuredClone(doc); tampered.tables.departure_guard_restore_v1.rows[0].original_ddl += ' ';
+    assert.notEqual(verify(tampered).status,0);
+    const missing=structuredClone(doc); delete missing.tables.player_departures_v1; assert.notEqual(verify(missing).status,0);
+    const unknown=structuredClone(doc); unknown.tables.unexpected=unknown.tables.player_departures_v1; assert.notEqual(verify(unknown).status,0);
+    const mismatch=structuredClone(doc); mismatch.schema_fingerprint.column='0:00000000000000000000000000000000'; assert.notEqual(verify(mismatch).status,0);
+  } finally { await db.db.close(); fs.rmSync(dir,{recursive:true,force:true}); }
+});
+
+
+test('post-FFTT3 disposable schema matches December 13 hosted catalog fingerprints', {timeout:240000}, async () => {
+  const db=await createHostedEquivalentDb({corrections:true,installed:true,postFftt3:true});
+  try {
+    const rows=await db.admin(fs.readFileSync(path.resolve(path.dirname(TOOL),'schema_fingerprint.sql'),'utf8'));
+    assert.deepEqual(Object.fromEntries(rows.map(r=>[r.kind,`${r.n}:${r.fingerprint}`])), {
+      column:'202:5d0569686be4a142db6f0479451ef1fd', constraint:'113:4f96e00c2b0bf646d49b89f6c1d44bb9',
+      function:'135:0825c2b55ec5ead8d929663d5ee67413', rls:'22:5659a2eba4184d3b44aab92a0c4f80d6',
+      trigger:'12:93b786db8b1e3ba709d04c5d6e087490', view:'2:2b5bc9be73f733c02abefea565150d03'
+    });
+  } finally { await db.db.close(); }
 });
