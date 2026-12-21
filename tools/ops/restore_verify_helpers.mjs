@@ -33,3 +33,14 @@ export async function hostedIcuFingerprint(db, table) {
   ]);
   return res.fp;
 }
+
+/** A pg_dump/reload cycle (including a Supabase dashboard backup restored locally) re-parses every CHECK expression, which
+ * flattens nested AND chains: `((a AND b) AND c)` is then printed as `(a AND b AND c)`. Apply the same re-parse to the
+ * DISPOSABLE baseline so the catalog comparison stays exact. No fingerprint text is rewritten or ignored. */
+export async function reparseCheckConstraints(db) {
+  const checks = await db.admin(`select c.conrelid::regclass::text tbl, quote_ident(c.conname) name, pg_get_constraintdef(c.oid) def
+    from pg_constraint c join pg_class t on t.oid=c.conrelid
+    where c.connamespace='fftt_private'::regnamespace and c.contype='c' and t.relkind='r'`);
+  for (const {tbl,name,def} of checks)
+    await db.db.exec(`alter table ${tbl} drop constraint ${name}; alter table ${tbl} add constraint ${name} ${def};`);
+}

@@ -13,7 +13,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {setupEvent, buildChampionship, playAllPlayable, buildConsolation, roster} from './helpers.mjs';
 import {createLocalDb, SQL_FILES} from './localdb.mjs';
-import {APPLIED_PRE_V6_LAYERS, hostedIcuFingerprint} from '../../tools/ops/restore_verify_helpers.mjs';
+import {APPLIED_PRE_V6_LAYERS, hostedIcuFingerprint, reparseCheckConstraints} from '../../tools/ops/restore_verify_helpers.mjs';
 import {createHostedEquivalentDb, INSTALLED_AFTER_NOV8_LAYERS} from './hosted_equivalent.mjs';
 import {PROJECT_REF, V2_TABLES as CURRENT_TABLES, TABLES as V3_TABLES} from '../../tools/ops/fftt_backup.mjs';
 import {seedSlots, enginePlayers} from '../../contracts/gameday_engine.mjs';
@@ -380,4 +380,25 @@ test('post-FFTT3 disposable schema matches December 13 hosted catalog fingerprin
       trigger:'12:93b786db8b1e3ba709d04c5d6e087490', view:'2:2b5bc9be73f733c02abefea565150d03'
     });
   } finally { await db.db.close(); }
+});
+
+test('a v3 export from a dump-reloaded database verifies only with --dump-reload, and a real constraint change still fails', {timeout:240000}, async () => {
+  const db = await createHostedEquivalentDb({corrections:true,installed:true,postFftt3:true});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fftt-v3-reload-'));
+  try {
+    const org = await db.addUser('reload-organizer@fftt-staging.invalid', {platformOrganizer:true});
+    await db.rpc(org, 'fftt_create_event_v3', {p_name:'Fictional',p_date:'2026-11-22',p_table_count:2});
+    await reparseCheckConstraints(db);
+    const verify = (d,...flags) => { const file=path.join(dir,crypto.randomUUID()+'.json'); fs.writeFileSync(file,JSON.stringify(d));
+      return spawnSync(process.execPath,[TOOL,file,'--current-preflight',...flags],{encoding:'utf8',timeout:240000}); };
+    const doc = await exportDoc(db,true,true);
+    const strict = verify(doc);
+    assert.notEqual(strict.status,0);
+    assert.match(strict.stdout,/schema parity differs in categories: constraint/);
+    const reloaded = verify(doc,'--dump-reload'); assert.equal(reloaded.status,0,reloaded.stdout+reloaded.stderr);
+    await db.admin("alter table fftt_private.registration_sources drop constraint registration_sources_worksheet_check");
+    const weakened = verify(await exportDoc(db,true,true),'--dump-reload');
+    assert.notEqual(weakened.status,0);
+    assert.match(weakened.stdout,/schema parity differs in categories: constraint/);
+  } finally { await db.db.close(); fs.rmSync(dir,{recursive:true,force:true}); }
 });

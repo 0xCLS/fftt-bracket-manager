@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {verifiedSource,findDriveRoots,copyEncryptedToDrive,promptArchivePassphrase} from '../tools/ops/fftt_cloud_copy.mjs';
+import {verifiedSource,findDriveRoots,copyEncryptedToDrive,promptArchivePassphrase,verifyDownloadedArchive} from '../tools/ops/fftt_cloud_copy.mjs';
 const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
 function fixture(){
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'fftt-cloud-fixture-'));
@@ -125,4 +125,33 @@ test('successful verification also clears secret bytes before Drive receipt',()=
     assert.ok(key.every(x=>x===0));
     assert.ok(p.local_checksum_verified&&fs.existsSync(p.drive_folder_copy));
   }finally{fs.rmSync(fx.home,{recursive:true,force:true});}
+});
+
+test('the passphrase script keeps its shell escapes literal, with and without confirmation', () => {
+  for (const confirm of [true,false]) {
+    let script;
+    const key=promptArchivePassphrase({confirm,spawn:(_c,args)=>{script=args[1];return {status:0,stdout:Buffer.from('fictional-passphrase\0')};}});
+    key.fill(0);
+    assert.ok(script.includes("printf '%s\\0'") && !script.includes('\0'));
+    assert.equal(/Confirm archive passphrase/.test(script),confirm);
+  }
+});
+
+test('real AES-256 round trip: extra files are archived and a downloaded copy verifies; wrong key or altered file fails',
+  {skip:process.platform!=='darwin',timeout:240000}, () => {
+  const x=fixture(), downloads=path.join(x.home,'Downloads'); fs.mkdirSync(downloads);
+  const extra=path.join(x.home,'db_cluster-fictional.backup.gz'); fs.writeFileSync(extra,'fictional dump',{mode:0o600});
+  const key=()=>Buffer.from('fictional-passphrase\0'), quiet=()=>{};
+  try {
+    const proof=copyEncryptedToDrive({backupFile:x.file,driveRoot:x.drive,home:x.home,readPassphrase:key,include:[extra],logger:quiet});
+    assert.deepEqual(proof.files.map(f=>f.name).sort(),[path.basename(x.file),path.basename(x.proof),path.basename(extra)].sort());
+    const report=proof.local_archive+'.report.json', copy=path.join(downloads,proof.archive_name);
+    fs.copyFileSync(proof.drive_folder_copy,copy);
+    const run=(o={})=>verifyDownloadedArchive({archive:copy,proofFile:report,readPassphrase:key,logger:quiet,...o});
+    assert.throws(()=>run({archive:proof.drive_folder_copy}),/downloaded from the Google Drive website/);
+    assert.throws(()=>run({readPassphrase:()=>Buffer.from('wrong-passphrase\0')}),/did not decrypt/);
+    assert.ok(fs.existsSync(run()));
+    fs.appendFileSync(copy,'x');
+    assert.throws(()=>run(),/checksum mismatch/);
+  } finally { fs.rmSync(x.home,{recursive:true,force:true}); }
 });

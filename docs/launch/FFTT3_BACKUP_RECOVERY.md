@@ -1,5 +1,33 @@
 # FFTT3 — private backup, restore proof and rollback
 
+## Paused-project recovery from the dashboard backup — December 21, 2026
+
+Supabase paused `fftt-bracket-manager-dev`. The dashboard-downloaded `db_cluster-20-12-2026@16-15-25.backup.gz` (305,086 bytes, SHA-256 `259b203d50d42afa6aa2c84cbb3d82dfd37d76a6402b4c3b5971775803247d26`) was restored locally. The project was not resumed and no API token was used.
+
+**Format:** gzip of a `pg_dumpall` plain-SQL cluster dump (server 17.11, `pg_dump` 17.12).
+
+**Restore procedure** ([official guide](https://supabase.com/docs/guides/local-development/restoring-downloaded-backup)): keep the original; work on a copy in a mode-700 folder outside Git; `gunzip`; `supabase init` in a new unlinked folder with its own `project_id` and ports; write `17.11.0.011` to `supabase/.temp/postgres-version`; `supabase db start --from-backup <file>`. The CLI publishes the database port on all interfaces with a default password, so immediately run `docker network disconnect <network> <db container>` and query with `docker exec`. The CLI can report success for a failed restore, so compare the data. Afterwards run `supabase stop --no-backup` and delete the decompressed dump.
+
+**Verified on the restored database**
+- All 65 `COPY` blocks (3,098 rows), including all 22 `fftt_private` tables, matched the dump row for row. The only restore log error was one start-up background-worker message.
+- All 13 migration records match `supabase/hosted_migration_baseline.json`.
+- All 22 private tables have RLS and no direct `anon`/`authenticated` table privileges; no `fftt_*` function is executable by `anon`.
+- 13 Auth users and 13 identities with no orphans; 12 users have password hashes. Sign-in itself was not exercised.
+- `registration_gate` holds its one proof row. The five stored guard DDL records match their checksums and installed functions; stored DDL was never executed.
+- The published FFTT 3 projection (1 event, 46 matches) rebuilds from private tables with no differences (rolled-back transaction) and agrees with the November 23 postmortem counts and finals.
+- A v3 export (21 private tables plus 11 referenced identities) was generated from the restored database and is `LOCAL_VERIFIED`, including 44 foreign keys.
+
+**`--dump-reload`.** Reloading a dump re-parses `CHECK` expressions and flattens nested `AND` chains. Three constraints therefore differ textually from the hosted catalog, and the strict comparison fails closed (the first report records that failure). The dump's own text matches the approved baseline. For exports taken from a reloaded database only, use `./tools/ops/fftt-backup --verify-existing <file> --dump-reload`, which applies the same re-parse to the disposable baseline and then compares exactly. Do not use it for hosted exports.
+
+**Blockers removed:** the denied read-only credential and the missing comprehensive logical dump no longer block preservation of the database as of this backup.
+
+**Limitations.** The dump does not contain database role passwords, Edge Function code, project/Auth settings, API or JWT keys, or Cloudflare and Google secrets (the project held no Storage buckets, objects or Vault secrets). It was restored only locally; restoring into a hosted project is unrehearsed and needs separate approval. It is a point-in-time copy: the latest event change is November 22 and the latest Auth activity November 23. It contains password hashes, session refresh tokens, contact data and the registration proof secret, so treat it as more sensitive than a v3 export.
+
+**Encrypted off-device copy** (owner-run in a real terminal; status is recorded on the pull request):
+`./tools/ops/fftt-cloud-copy --backup <verified export> --include <dump.gz> --include <reports>`, then download the `.dmg` from the Google Drive website and run `./tools/ops/fftt-cloud-copy --verify-download <download> --report <archive>.dmg.report.json`.
+
+**Static results archive (assessment only, nothing published).** Feasible from `fftt_public_tournament_v1` alone. Before publishing: remove identifiers and timestamps; decide on names with participant/guardian consent in mind (first name plus last initial is unambiguous here); state that both singles brackets finished and doubles was not played (the stored status is still `active`); and note that some entries were played by substitutes and three 21–0/0–21 entries are not verified scores.
+
 ## Post-FFTT3 procedure update — December 13, 2026
 
 The reviewed v3 exporter covers 21 non-secret private tables and referenced Auth identities (22 groups). It adds `player_departures_v1` and `departure_guard_restore_v1`, including Auth identities referenced by the departure ledger. `registration_gate` remains excluded. A v3 export is still an application-data backup, not a complete Supabase recovery backup: Auth password hashes and other Auth records, the registration proof, project configuration, external credentials and Storage objects require separate recovery planning. Historical v1 and v2 exports retain their original verification baselines and do not certify the current release.

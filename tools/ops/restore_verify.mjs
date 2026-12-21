@@ -23,8 +23,10 @@ const v6Preflight = args.includes('--v6-preflight');
 const currentPreflight = args.includes('--current-preflight');
 if ([rehearse,v6Preflight,currentPreflight].filter(Boolean).length > 1)
   throw new Error('Choose exactly one restore mode; no mixed legacy/current upgrades.');
+const dumpReload = args.includes('--dump-reload');
+if (dumpReload && !currentPreflight) throw new Error('--dump-reload applies only to --current-preflight');
 const file = args.find(a => !a.startsWith('--'));
-if (!file) { console.error('usage: restore_verify.mjs <export.json> [--rehearse | --v6-preflight | --current-preflight]'); process.exit(2); }
+if (!file) { console.error('usage: restore_verify.mjs <export.json> [--rehearse | --v6-preflight | --current-preflight [--dump-reload]]'); process.exit(2); }
 
 const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
 const LEGACY = ['platform_organizers','events','event_staff','players','brackets','matches',
@@ -65,7 +67,7 @@ const fingerprint = async (db, table) => {
 const fingerprintAll = async db => Object.fromEntries(await Promise.all(Object.keys(doc.tables).map(async t => [t, await fingerprint(db, t)])));
 const schemaFp = async db => Object.fromEntries((await db.admin(fs.readFileSync(path.join(ROOT, 'tools/ops/schema_fingerprint.sql'), 'utf8'))).map(r => [r.kind, `${r.n}:${r.fingerprint}`]));
 
-import {APPLIED_PRE_V6_LAYERS, hostedIcuFingerprint} from './restore_verify_helpers.mjs';
+import {APPLIED_PRE_V6_LAYERS, hostedIcuFingerprint, reparseCheckConstraints} from './restore_verify_helpers.mjs';
 
 // An owner-held pre-V6 backup must first verify against a pre-V6 *real-mode* schema.
 // Never silently normalize the source fingerprint against already-added V6 columns.
@@ -85,6 +87,7 @@ try {
     check(gate.n === 0,'registration proof secret remains excluded from the clone');
   }
   stage = 'compare approved schema fingerprints';
+  if (dumpReload) await reparseCheckConstraints(db);
   const baseSchema = await schemaFp(db);
   if (doc.schema_fingerprint) {
     const kinds = Object.keys(baseSchema).sort(), expected = Object.keys(doc.schema_fingerprint).sort();
