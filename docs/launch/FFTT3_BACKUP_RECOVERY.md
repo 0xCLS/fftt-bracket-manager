@@ -23,7 +23,9 @@ Supabase paused `fftt-bracket-manager-dev`. The dashboard-downloaded `db_cluster
 
 **Limitations.** The dump does not contain database role passwords, Edge Function code, project/Auth settings, API or JWT keys, or Cloudflare and Google secrets (the project held no Storage buckets, objects or Vault secrets). It was restored only locally; restoring into a hosted project is unrehearsed and needs separate approval. It is a point-in-time copy: the latest event change is November 22 and the latest Auth activity November 23. It contains password hashes, session refresh tokens, contact data and the registration proof secret, so treat it as more sensitive than a v3 export.
 
-**Encrypted off-device copy** (owner-run in a real terminal; status is recorded on the pull request):
+**Encrypted off-device copy — verified (owner-reported).** On December 21, 2026, the owner reported `FFTT ENCRYPTED COPY: LOCAL HASH VERIFIED` and `FFTT INDEPENDENT RECOVERY: VERIFIED (6 files)` after downloading the AES-256 encrypted DMG independently from the Google Drive website and decrypting it. The archive SHA-256 is `e56539a11a55f5bac92ca1c44e0c9464089bd65291af910a563f557434fe9f53`. The recovery receipt and private files remain owner-local; the terminal results were supplied by the owner. These checks do not constitute a hosted restore or a sign-in test.
+
+Owner-entered passphrase procedure:
 `./tools/ops/fftt-cloud-copy --backup <verified export> --include <dump.gz> --include <reports>`, then download the `.dmg` from the Google Drive website and run `./tools/ops/fftt-cloud-copy --verify-download <download> --report <archive>.dmg.report.json`.
 
 **Static results archive (assessment only, nothing published).** Feasible from `fftt_public_tournament_v1` alone. Before publishing: remove identifiers and timestamps; decide on names with participant/guardian consent in mind (first name plus last initial is unambiguous here); state that both singles brackets finished and doubles was not played (the stored status is still `active`); and note that some entries were played by substitutes and three 21–0/0–21 entries are not verified scores.
