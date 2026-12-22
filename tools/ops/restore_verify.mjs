@@ -14,7 +14,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {createLocalDb, SQL_FILES} from '../../tests/e2e/localdb.mjs';
 import {createHostedEquivalentDb} from '../../tests/e2e/hosted_equivalent.mjs';
-import {PROJECT_REF, TABLES as CURRENT_TABLES} from './fftt_backup.mjs';
+import {PROJECT_REF, TABLES as CURRENT_TABLES, V2_TABLES} from './fftt_backup.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const args = process.argv.slice(2);
@@ -23,16 +23,19 @@ const v6Preflight = args.includes('--v6-preflight');
 const currentPreflight = args.includes('--current-preflight');
 if ([rehearse,v6Preflight,currentPreflight].filter(Boolean).length > 1)
   throw new Error('Choose exactly one restore mode; no mixed legacy/current upgrades.');
+const dumpReload = args.includes('--dump-reload');
+if (dumpReload && !currentPreflight) throw new Error('--dump-reload applies only to --current-preflight');
 const file = args.find(a => !a.startsWith('--'));
-if (!file) { console.error('usage: restore_verify.mjs <export.json> [--rehearse | --v6-preflight | --current-preflight]'); process.exit(2); }
+if (!file) { console.error('usage: restore_verify.mjs <export.json> [--rehearse | --v6-preflight | --current-preflight [--dump-reload]]'); process.exit(2); }
 
 const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
 const LEGACY = ['platform_organizers','events','event_staff','players','brackets','matches',
   'consolation_reviews','doubles_finale','registration_links','registration_sources',
   'result_submissions','score_decisions_v2','audit_events','deleted_events','auth_users'];
-const EXPECTED = currentPreflight ? CURRENT_TABLES : LEGACY;
+const postFftt3 = currentPreflight && doc.format === 'fftt-hosted-export-v3';
+const EXPECTED = currentPreflight ? (postFftt3 ? CURRENT_TABLES : V2_TABLES) : LEGACY;
 if (currentPreflight) {
-  if (doc.format !== 'fftt-hosted-export-v2' || doc.project !== PROJECT_REF || doc.read_only !== true ||
+  if (!['fftt-hosted-export-v2','fftt-hosted-export-v3'].includes(doc.format) || doc.project !== PROJECT_REF || doc.read_only !== true ||
       JSON.stringify(doc.excluded_private_tables) !== JSON.stringify(['registration_gate']) ||
       !doc.schema_fingerprint || typeof doc.schema_fingerprint !== 'object')
     throw new Error('Current backup lacks required source, exclusion or schema provenance');
@@ -49,7 +52,7 @@ const ORDER = ['platform_organizers', 'events', 'event_staff', 'players', 'brack
   'consolation_reviews', 'doubles_finale', 'registration_links', 'registration_sources',
   'result_submissions', 'score_decisions_v2', 'game_progress_decisions', 'match_game_progress',
   'showcase_progress_watermarks', 'showcase_reset_baseline', 'showcase_reset_decisions',
-  'audit_events', 'deleted_events'];
+  'audit_events', 'deleted_events', 'player_departures_v1', 'departure_guard_restore_v1'];
 
 let failures = 0;
 let stage = 'prepare disposable database';
@@ -64,13 +67,13 @@ const fingerprint = async (db, table) => {
 const fingerprintAll = async db => Object.fromEntries(await Promise.all(Object.keys(doc.tables).map(async t => [t, await fingerprint(db, t)])));
 const schemaFp = async db => Object.fromEntries((await db.admin(fs.readFileSync(path.join(ROOT, 'tools/ops/schema_fingerprint.sql'), 'utf8'))).map(r => [r.kind, `${r.n}:${r.fingerprint}`]));
 
-import {APPLIED_PRE_V6_LAYERS, hostedIcuFingerprint} from './restore_verify_helpers.mjs';
+import {APPLIED_PRE_V6_LAYERS, hostedIcuFingerprint, reparseCheckConstraints} from './restore_verify_helpers.mjs';
 
 // An owner-held pre-V6 backup must first verify against a pre-V6 *real-mode* schema.
 // Never silently normalize the source fingerprint against already-added V6 columns.
 const preV6SqlFiles = SQL_FILES.filter(f => !f.endsWith('/GAMEDAY_V6_GAME_PROGRESS_DO_NOT_APPLY.sql'));
 const db = currentPreflight
-  ? await createHostedEquivalentDb({corrections: true, installed: true})
+  ? await createHostedEquivalentDb({corrections: true, installed: true, postFftt3})
   : await createLocalDb(v6Preflight ? {sqlFiles: preV6SqlFiles, upgraded: true} : {});
 try {
   stage = 'replay approved hosted pre-V6 schema layers';
@@ -84,6 +87,7 @@ try {
     check(gate.n === 0,'registration proof secret remains excluded from the clone');
   }
   stage = 'compare approved schema fingerprints';
+  if (dumpReload) await reparseCheckConstraints(db);
   const baseSchema = await schemaFp(db);
   if (doc.schema_fingerprint) {
     const kinds = Object.keys(baseSchema).sort(), expected = Object.keys(doc.schema_fingerprint).sort();
@@ -105,6 +109,8 @@ try {
     await db.admin(`insert into auth.users(id,email,is_anonymous,created_at,aud,role,instance_id) values ($1,$2,$3,$4,'authenticated','authenticated','00000000-0000-0000-0000-000000000000')`,
       [u.id, u.email, u.is_anonymous, u.created_at]);
   }
+  // The migration seeds five guard rows; replace them with the exact backed-up values, never execute stored DDL.
+  if (postFftt3) await db.admin('delete from fftt_private.departure_guard_restore_v1');
   for (const t of ORDER) {
     const rows = doc.tables[t]?.rows ?? [];
     if (rows.length) await db.admin(`insert into fftt_private.${t} select * from jsonb_populate_recordset(null::fftt_private.${t}, $1::jsonb)`, [JSON.stringify(rows)]);
@@ -174,6 +180,12 @@ try {
           'showcase_reset_baseline','showcase_reset_decisions','showcase_progress_watermarks')`);
     check(safe.length === 5 && safe.every(x => x.rls && !x.anon_read && !x.staff_read),
       'current V6/showcase private tables keep deny-direct-read RLS');
+    if (postFftt3) {
+      const guards = await db.admin(`select count(*)::int n, bool_and(md5(original_ddl)=original_md5 and to_regprocedure(signature) is not null and md5(pg_get_functiondef(to_regprocedure(signature)))=guarded_md5) valid from fftt_private.departure_guard_restore_v1`);
+      check(guards[0].n === 5 && guards[0].valid, 'guard recovery definitions and installed function fingerprints match');
+      const security = await db.admin(`select count(*)::int n from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='fftt_private' and c.relname in ('player_departures_v1','departure_guard_restore_v1') and c.relrowsecurity and not has_table_privilege('anon',c.oid,'select') and not has_table_privilege('authenticated',c.oid,'select')`);
+      check(security[0].n === 2, 'departure tables deny direct reads with RLS enabled');
+    }
     check((await db.admin('select count(*)::int n from fftt_private.registration_gate'))[0].n === 0,
       'registration proof secret excluded from current disposable restore');
     check((await db.admin("select count(*)::int n from fftt_private.match_game_progress"))[0].n ===

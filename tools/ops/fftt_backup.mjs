@@ -8,13 +8,14 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
 export const PROJECT_REF = 'copmkalfkkrkzheohwuc';
-export const TABLES = Object.freeze([
+export const V2_TABLES = Object.freeze([
   'audit_events','brackets','consolation_reviews','deleted_events','doubles_finale',
   'event_staff','events','game_progress_decisions','match_game_progress','matches',
   'platform_organizers','players','registration_links','registration_sources',
   'result_submissions','score_decisions_v2','showcase_progress_watermarks',
   'showcase_reset_baseline','showcase_reset_decisions','auth_users'
 ]);
+export const TABLES = Object.freeze([...V2_TABLES.filter(t => t !== 'auth_users'), 'departure_guard_restore_v1', 'player_departures_v1', 'auth_users']);
 const KINDS = ['column','constraint','function','rls','trigger','view'];
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const MD5 = /^[a-f0-9]{32}$/i;
@@ -26,7 +27,7 @@ const check = (ok,message) => { if (!ok) throw new Error(message); };
 export function normalizeExport(rows, project=PROJECT_REF, now=new Date()) {
   check(project === PROJECT_REF,'Refusing backup from an unknown project');
   check(Array.isArray(rows) && rows.length === TABLES.length,
-    'Incomplete export: all 20 current table groups are required, even if empty');
+    'Incomplete export: all 22 current table groups are required, even if empty');
   const seen = new Map();
   for (const row of rows) {
     check(row && TABLES.includes(row.tbl) && !seen.has(row.tbl),'Unexpected or duplicate table');
@@ -44,7 +45,7 @@ export function normalizeExport(rows, project=PROJECT_REF, now=new Date()) {
     {count:0,fingerprint:EMPTY_FP,rows:[]}]));
   check(tables.events.count > 0 && tables.platform_organizers.count > 0,
     'No events or organizer: refusing possibly wrong project');
-  return {format:'fftt-hosted-export-v2',project,taken_at:now.toISOString(),read_only:true,tables};
+  return {format:'fftt-hosted-export-v3',project,taken_at:now.toISOString(),read_only:true,tables};
 }
 export function normalizeSchema(rows) {
   check(Array.isArray(rows),'Invalid schema fingerprint response');
@@ -131,7 +132,7 @@ export function setupToken({platform=process.platform,spawn=spawnSync}={}) {
   const r=spawn('/usr/bin/security',['add-generic-password','-U','-a',ACCOUNT,'-s',SERVICE,'-w'],{stdio:'inherit'});
   check(r.status===0,'Mac Keychain setup incomplete');
 }
-function verifyLocal(file) {
+function verifyLocal(file,{dumpReload=false}={}) {
   if (!fs.existsSync(path.join(ROOT,'tests/e2e/node_modules/@electric-sql/pglite/package.json'))) {
     const r=spawnSync('npm',['ci','--prefix',path.join(ROOT,'tests/e2e'),
       '--ignore-scripts','--no-audit','--no-fund','--prefer-offline'],
@@ -143,7 +144,7 @@ function verifyLocal(file) {
   delete env.SUPABASE_DB_PASSWORD;
   const mode=JSON.parse(fs.readFileSync(file,'utf8')).format === 'fftt-hosted-export-v1'
     ? '--v6-preflight' : '--current-preflight';
-  const r=spawnSync(process.execPath,[path.join(ROOT,'tools/ops/restore_verify.mjs'),file,mode],
+  const r=spawnSync(process.execPath,[path.join(ROOT,'tools/ops/restore_verify.mjs'),file,mode,...(dumpReload?['--dump-reload']:[])],
     {cwd:ROOT,env,encoding:'utf8',timeout:240000,maxBuffer:4*1024*1024});
   const safeStage = (r.stdout ?? '').split(/\r?\n/).find(line =>
     /^FAIL  safe verification stage: (?:prepare disposable database|replay approved hosted pre-V6 schema layers|compare approved schema fingerprints|restore private application records|verify data fingerprints|verify foreign keys and API visibility|verify V6 proposal in disposable copy)$/.test(line));
@@ -207,7 +208,7 @@ export async function createBackup({token,fetchImpl=fetch,backupDir,mirrorDir,
   if (!report.mirrored) printer('Off-device mirror unverified. Configure FFTT_BACKUP_MIRROR_DIR for release readiness.');
   return report;
 }
-export function reverifySavedBackup(input,{verify=verifyLocal,printer=console.log,now=new Date()}={}) {
+export function reverifySavedBackup(input,{verify=verifyLocal,printer=console.log,now=new Date(),dumpReload=false}={}) {
   const file=expand(input);
   check(fs.existsSync(file) && fs.lstatSync(file).isFile() && !fs.lstatSync(file).isSymbolicLink(),
     'Existing backup file is missing or is a symlink');
@@ -223,7 +224,7 @@ export function reverifySavedBackup(input,{verify=verifyLocal,printer=console.lo
   catch {throw new Error('Existing report is unreadable');}
   check(report.format==='fftt-private-backup-report-v1' && report.project===PROJECT_REF &&
     report.backup===file && report.sha256===sha256(bytes),'Backup hash or original report mismatch');
-  verify(file);
+  verify(file,{dumpReload});
   // Keep the original report as the chain of evidence. Write an independent
   // new proof using a timestamp rather than pretending earlier verification passed.
   const proof=file.slice(0,-5)+'.reverified-'+now.toISOString().replace(/[:.]/g,'-')+'.report.json';
@@ -231,7 +232,8 @@ export function reverifySavedBackup(input,{verify=verifyLocal,printer=console.lo
     verification_time:now.toISOString(),result:'LOCAL_VERIFIED',
     previous_result:report.result,
     verification_mode:JSON.parse(bytes.toString()).format === 'fftt-hosted-export-v1'
-      ? 'disposable-v6-preflight' : 'disposable-current-preflight'},null,2)+'\n');
+      ? 'disposable-v6-preflight'
+      : dumpReload ? 'disposable-current-preflight-dump-reload' : 'disposable-current-preflight'},null,2)+'\n');
   printer('FFTT BACKUP: LOCAL_VERIFIED (existing private file)');
   printer('SHA-256: '+report.sha256);
   printer('Verification report: '+proof);
@@ -240,14 +242,14 @@ export function reverifySavedBackup(input,{verify=verifyLocal,printer=console.lo
 }
 async function main(args=process.argv.slice(2)) {
   if(args.length===1&&args[0]==='--help') {
-    console.log('Usage: ./tools/ops/fftt-backup [--setup | --verify-existing /private/backup.json | --mirror-dir /private/path]');
+    console.log('Usage: ./tools/ops/fftt-backup [--setup | --verify-existing /private/backup.json [--dump-reload] | --mirror-dir /private/path]');
     return;
   }
   if(args.length===1&&args[0]==='--setup') {
     setupToken();console.log('Read-only token stored in Mac Keychain');return;
   }
-  if(args.length===2 && args[0]==='--verify-existing') {
-    reverifySavedBackup(args[1]);return;
+  if(args[0]==='--verify-existing' && (args.length===2 || (args.length===3 && args[2]==='--dump-reload'))) {
+    reverifySavedBackup(args[1],{dumpReload:args.length===3});return;
   }
   const idx=args.indexOf('--mirror-dir');
   check((idx<0&&args.length===0)||(idx===0&&args.length===2),

@@ -19,10 +19,10 @@ const inventory=()=>[...TABLES.filter(t=>t!=='auth_users'),'registration_gate'].
 const schema=()=>['column','constraint','function','rls','trigger','view']
   .map((kind,i)=>({kind,n:i+1,fingerprint:md5(kind)}));
 const response=(data,status=201)=>({ok:status===201,status,json:async()=>data});
-test('builds a complete current backup with 20 table groups, including empty V6/showcase and publication flags',()=>{
+test('builds a complete current backup with 22 table groups, including empty V6/showcase and publication flags',()=>{
   const doc=normalizeExport(rows(),PROJECT_REF,new Date('2026-11-07T00:00:00Z'));
-  assert.equal(doc.format,'fftt-hosted-export-v2');
-  assert.equal(TABLES.length,20);
+  assert.equal(doc.format,'fftt-hosted-export-v3');
+  assert.equal(TABLES.length,22);
   assert.deepEqual(Object.keys(doc.tables).sort(),[...TABLES].sort());
   for (const t of ['match_game_progress','game_progress_decisions','showcase_progress_watermarks',
     'showcase_reset_baseline','showcase_reset_decisions']) assert.deepEqual(doc.tables[t].rows,[]);
@@ -53,7 +53,7 @@ test('only calls the dedicated read-only SQL API and never exposes response deta
   const calls=[];
   const mock=async (url,opts)=>{calls.push([url,opts]);return response(rows());};
   const sql='select many required records from fftt_private.events';
-  assert.equal((await readOnlyQuery(sql,'fictional-testing-token',{fetchImpl:mock})).length,20);
+  assert.equal((await readOnlyQuery(sql,'fictional-testing-token',{fetchImpl:mock})).length,22);
   assert.equal(calls[0][1].method,'POST');
   assert.match(calls[0][0],/\/database\/query\/read-only$/);
   assert.deepEqual(JSON.parse(calls[0][1].body),{query:sql});

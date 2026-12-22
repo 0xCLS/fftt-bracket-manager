@@ -1,5 +1,5 @@
 -- FFTT private CURRENT backup: ONE read-only query for the Supabase SQL editor or Management API.
--- It reads all 19 non-secret private application tables plus referenced Auth identities
+-- It reads all 21 non-secret private application tables plus referenced Auth identities
 -- (id, email, created_at, is_anonymous only). Rehearsal and showcase data are PRIVATE.
 -- EXCLUDED: fftt_private.registration_gate contains a proof secret and must not be exported. Query returns
 -- one row per table: row count, an md5 fingerprint and the rows as JSON. Save the result to a PRIVATE location outside GitHub
@@ -9,6 +9,8 @@ with t as (
   select 'audit_events' as tbl, to_jsonb(x) as j from fftt_private.audit_events x
   union all select 'brackets', to_jsonb(x) from fftt_private.brackets x
   union all select 'consolation_reviews', to_jsonb(x) from fftt_private.consolation_reviews x
+  union all select 'departure_guard_restore_v1', to_jsonb(x) from fftt_private.departure_guard_restore_v1 x
+  union all select 'player_departures_v1', to_jsonb(x) from fftt_private.player_departures_v1 x
   union all select 'deleted_events', to_jsonb(x) from fftt_private.deleted_events x
   union all select 'doubles_finale', to_jsonb(x) from fftt_private.doubles_finale x
   union all select 'event_staff', to_jsonb(x) from fftt_private.event_staff x
@@ -40,6 +42,8 @@ with t as (
       union select created_by from fftt_private.events
       union select actor_id from fftt_private.game_progress_decisions
       union select updated_by from fftt_private.match_game_progress
+      union select recorded_by from fftt_private.player_departures_v1
+      union select returned_by from fftt_private.player_departures_v1
       union select user_id from fftt_private.platform_organizers
       union select linked_by from fftt_private.registration_links
       union select updated_by from fftt_private.registration_sources
@@ -55,6 +59,7 @@ with t as (
          coalesce(jsonb_agg(j order by j::text collate "C")::text, '[]') as data
   from t group by 1
 ), expected(tbl) as (values
+  ('departure_guard_restore_v1'),('player_departures_v1'),
   ('audit_events'),('brackets'),('consolation_reviews'),('deleted_events'),('doubles_finale'),
   ('event_staff'),('events'),('game_progress_decisions'),('match_game_progress'),('matches'),
   ('platform_organizers'),('players'),('registration_links'),('registration_sources'),
